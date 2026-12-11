@@ -1,0 +1,19 @@
+# Control de versión (11/12/2026): en cada subida a main revisa que index.html no borre nada, no pise la
+# versión anterior y no toque el Plan sin [toca-plan]. Si falla, GitHub le manda un mail a quien subió el
+# cambio y marca el commit con una ❌. Vercel corre el mismo control y en ese caso no publica.
+name: Control de versión
+on:
+  push:
+    branches: [main]
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Revisar index.html contra la versión anterior
+        run: node scripts/control-version.js HEAD^
