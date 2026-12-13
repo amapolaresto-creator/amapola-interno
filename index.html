@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="app-version" content="202612131230">
+<meta name="app-version" content="202612131300">
 <title>Amapola · Interno</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
@@ -1095,6 +1095,11 @@ function zonasConUsadas(base,catalogo){const vistas=new Set(base.map(norm));cons
 // con cada día en columnas: Inicial (lo que quedó al cierre del día anterior) · + Ingresos · − Vendido (Fudo) · − Usado/tirado
 // (producción, desperdicio) y, los días con conteo, la columna Conteo (lo contado y la diferencia, en amarillo).
 // Los días son de trabajo: de 6:00 a 6:00. Inicial + ingresos − vendido − usado ± conteo = inicial del día siguiente.
+"use strict";
+// 11/12/2026 (pedido de Adrian): al entrar se ve Stock actual · Ingresó hoy · Vendido hoy, y la semana de lunes a domingo
+// con cada día en columnas: Inicial (lo que quedó al cierre del día anterior) · + Ingresos · − Vendido (Fudo) · − Usado/tirado
+// (producción, desperdicio) y, los días con conteo, la columna Conteo (lo contado y la diferencia, en amarillo).
+// Los días son de trabajo: de 6:00 a 6:00. Inicial + ingresos − vendido − usado ± conteo = inicial del día siguiente.
 // Control de stock en planilla (10/12/2026, pedido de Adrian): unifica "📋 Resumen" y "📅 Movimiento semanal" en una sola
 // grilla estilo Excel. Una fila por producto, agrupada por proveedor (filas de grupo plegables), primera columna fija.
 // Columnas: último conteo → + entradas − ventas − salidas ± ajustes = supuesto hoy · movimiento de cada día de la semana
@@ -1344,6 +1349,124 @@ function InvPlanilla({ a }) {
             setBusyP(false);
         }
     };
+    // --- Limpieza (13/12/2026): ventanita en vez de columna. Compara la merma real con la de la ficha del insumo ---
+    const [limpM, setLimpM] = useState(null); // {sid, txt, ini, fin}
+    const histLimp = (s) => (s ? (s.movimientos || []).filter((m) => m.origen === "produccion_merma" && Number(m.pesoInicial) > 0).sort((x, y) => new Date(y.fecha) - new Date(x.fecha)) : []);
+    const pctDe = (m) => (Number(m.merma) / Number(m.pesoInicial)) * 100;
+    const seLimpia = (s) => s && !s.sinCargar && ((catPorId[s.catalogoId] && Number(catPorId[s.catalogoId].merma) > 0) || histLimp(s).length > 0);
+    const abrirLimp = (s) => setLimpM({ sid: s ? s.id : null, txt: "", ini: "", fin: "" });
+    const nLimpHoy = (() => {
+        const S0 = new Date(jornadaHoy() + "T00:00:00").getTime() + JORNADA_MS;
+        return a.stock.filter((x) => (x.movimientos || []).some((m) => m.origen === "produccion_merma" && new Date(m.fecha).getTime() >= S0)).length;
+    })();
+    const insumosLimp = a.stock.filter((x) => x.catalogoId && norm(x.proveedor) !== "interno" && catPorId[x.catalogoId] && catPorId[x.catalogoId].activo !== false).sort((x, y) => x.nombre.localeCompare(y.nombre));
+    const actualizarFicha = async (s, pct) => {
+        const c = catPorId[s.catalogoId];
+        if (!c || !a.saveCatalogo)
+            return;
+        const v = Math.round(pct * 10) / 10;
+        if (!confirm(`Poner la merma de la ficha de "${s.nombre}" en ${fmt(v)} %?\n\nCambia el costo de las recetas y platos que lo usan (la cantidad bruta que sale del stock).`))
+            return;
+        setBusyP(true);
+        try {
+            await a.saveCatalogo(a.catalogo.map((x) => (x.id === c.id ? { ...x, merma: v } : x)), a.catalogo);
+            toast(`✓ Ficha de ${s.nombre}: merma ${fmt(v)} %`);
+        }
+        catch {
+            toast("⚠️ No se pudo guardar, revisá la conexión");
+        }
+        finally {
+            setBusyP(false);
+        }
+    };
+    function LimpiezaModal() {
+        const s = limpM.sid ? a.stock.find((x) => x.id === limpM.sid) : null;
+        const set = (o) => setLimpM((p) => ({ ...p, ...o }));
+        const ini = numTxt(limpM.ini), fin = numTxt(limpM.fin);
+        const ok = ini > 0 && fin >= 0 && fin <= ini && String(limpM.fin).trim() !== "";
+        const pctHoy = ok ? ((ini - fin) / ini) * 100 : null;
+        const hist = histLimp(s);
+        const ult5 = hist.slice(0, 5);
+        const prom = ult5.length ? ult5.reduce((t, m) => t + pctDe(m), 0) / ult5.length : null;
+        const promCon = ok ? (ult5.slice(0, 4).reduce((t, m) => t + pctDe(m), 0) + pctHoy) / (Math.min(4, ult5.length) + 1) : prom;
+        const ficha = s && catPorId[s.catalogoId] ? Number(catPorId[s.catalogoId].merma) || 0 : 0;
+        const inp = { width: 90, border: `1px solid ${XL.borde}`, borderRadius: 4, padding: "6px 8px", fontSize: ".95rem", textAlign: "right" };
+        const guardar = async () => {
+            if (await limpiar(s, ini, fin))
+                set({ ini: "", fin: "" });
+        };
+        return (React.createElement("div", { onClick: () => setLimpM(null), style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.35)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 12 } },
+            React.createElement("div", { onClick: (e) => e.stopPropagation(), style: { background: "#fff", borderRadius: 8, padding: 16, width: "min(520px,100%)", maxHeight: "86vh", overflow: "auto", fontFamily: "Calibri, Carlito, 'Segoe UI', system-ui, sans-serif", fontSize: ".9rem" } },
+                React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 } },
+                    React.createElement("b", { style: { fontSize: "1rem" } },
+                        "\u2702\uFE0F Limpieza",
+                        s ? ` · ${s.nombre}` : ""),
+                    React.createElement("button", { onClick: () => setLimpM(null), style: btn("#EFEFEF", "#444") }, "\u2715")),
+                !s ? (React.createElement("div", null,
+                    React.createElement("input", { autoFocus: true, list: "inv-dl-limp", placeholder: "Busc\u00E1 el insumo\u2026", value: limpM.txt, onChange: (e) => {
+                            const t = e.target.value;
+                            const x = insumosLimp.find((y) => y.nombre === t);
+                            set(x ? { sid: x.id, txt: t } : { txt: t });
+                        }, style: { ...inp, width: "100%", textAlign: "left" } }),
+                    React.createElement("datalist", { id: "inv-dl-limp" }, insumosLimp.map((x) => (React.createElement("option", { key: x.id, value: x.nombre })))))) : (React.createElement(React.Fragment, null,
+                    React.createElement("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" } },
+                        React.createElement("label", null,
+                            React.createElement("div", { style: { fontSize: ".72rem", color: XL.gris } },
+                                "Peso inicial (",
+                                s.unidad,
+                                ")"),
+                            React.createElement("input", { autoFocus: true, inputMode: "decimal", value: limpM.ini, onChange: (e) => set({ ini: e.target.value }), style: inp })),
+                        React.createElement("label", null,
+                            React.createElement("div", { style: { fontSize: ".72rem", color: XL.gris } },
+                                "Qued\u00F3 (",
+                                s.unidad,
+                                ")"),
+                            React.createElement("input", { inputMode: "decimal", value: limpM.fin, onChange: (e) => set({ fin: e.target.value }), onKeyDown: (e) => e.key === "Enter" && ok && guardar(), style: inp })),
+                        React.createElement("label", null,
+                            React.createElement("div", { style: { fontSize: ".72rem", color: XL.gris } }, "Qui\u00E9n"),
+                            React.createElement("select", { value: quien, onChange: (e) => elegirQuien(e.target.value), style: { ...inp, width: 120, textAlign: "left", background: quien ? "#fff" : "#FFC7CE" } },
+                                React.createElement("option", { value: "" }, "\u2014 eleg\u00ED \u2014"),
+                                emps.map((n) => (React.createElement("option", { key: n, value: n }, n))))),
+                        React.createElement("button", { disabled: !ok || busyP, onClick: guardar, style: { ...btn(ok ? XL.verde : "#CCC", "#fff"), padding: "8px 14px", fontSize: ".9rem" } }, "Guardar")),
+                    ok ? (React.createElement("div", { style: { marginTop: 8, color: "#9C0006" } },
+                        "Merma: ",
+                        React.createElement("b", null,
+                            fmt(ini - fin),
+                            " ",
+                            s.unidad),
+                        " (",
+                        fmt(pctHoy),
+                        " %) \u00B7 sale del stock")) : null,
+                    React.createElement("div", { style: { marginTop: 12, background: "#F6F6F6", borderRadius: 6, padding: "8px 10px", display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" } },
+                        React.createElement("span", null,
+                            "Ficha: ",
+                            React.createElement("b", null, ficha ? `${fmt(ficha)} %` : "sin merma cargada")),
+                        ok ? (React.createElement("span", null,
+                            "Esta limpieza: ",
+                            React.createElement("b", null,
+                                fmt(pctHoy),
+                                " %"))) : null,
+                        promCon !== null ? (React.createElement("span", null,
+                            "Promedio \u00FAltimas ",
+                            Math.min(5, ult5.length + (ok ? 1 : 0)),
+                            ": ",
+                            React.createElement("b", null,
+                                fmt(promCon),
+                                " %"))) : null,
+                        promCon !== null && Math.abs(promCon - ficha) >= 1 ? (React.createElement("button", { disabled: busyP, onClick: () => actualizarFicha(s, promCon), style: btn("#FFF2CC", "#7A4500"), title: "Cambia la merma de la ficha del insumo (afecta el costo de las recetas)" }, ficha ? `Actualizar la ficha a ${fmt(Math.round(promCon * 10) / 10)} %` : `Cargar ${fmt(Math.round(promCon * 10) / 10)} % en la ficha`)) : null),
+                    hist.length ? (React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: ".78rem", marginTop: 10 } },
+                        React.createElement("tbody", null, hist.slice(0, 8).map((m) => (React.createElement("tr", { key: m.id || m.fecha, style: { borderBottom: `1px solid ${XL.borde}` } },
+                            React.createElement("td", { style: { padding: "3px 4px", color: XL.gris } }, new Date(m.fecha).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" })),
+                            React.createElement("td", { style: { padding: "3px 4px" } }, m.elaboradoPor || m.registradoPor || ""),
+                            React.createElement("td", { style: { padding: "3px 4px", textAlign: "right" } },
+                                fmt(m.pesoInicial),
+                                " \u2192 ",
+                                fmt(m.cantidadFinal)),
+                            React.createElement("td", { style: { padding: "3px 4px", textAlign: "right", fontWeight: 700, color: "#9C0006" } },
+                                fmt(pctDe(m)),
+                                " %"),
+                            React.createElement("td", { style: { padding: "3px 4px", textAlign: "right" } }, m.loteId ? (React.createElement("button", { disabled: busyP, onClick: () => deshacerLote(m.loteId, s.nombre), style: btn("#FFE5E8", "#9C0006") }, "\u2715")) : null))))))) : (React.createElement("div", { style: { marginTop: 8, color: XL.gris, fontSize: ".78rem" } }, "Todav\u00EDa no hay limpiezas registradas de este insumo.")))))));
+    }
     const FILTROS = { ing: "ingresó hoy", ven: "se vendió hoy", prod: "se produjo hoy", limp: "se limpió hoy" };
     const pasaFiltro = (r) => !filtroHoy || (filtroHoy === "ing" ? r.hoy && r.hoy.ing : filtroHoy === "ven" ? r.hoy && r.hoy.ven : filtroHoy === "prod" ? r.hoyProd > 0 : filtroHoy === "limp" ? r.hoyMerma > 0 : true);
     const ORIG = { boleta: "Compra (boleta)", produccion: "Producción", produccion_receta: "Producción con receta", produccion_merma: "Limpieza / merma", venta: "Venta Fudo", desperdicio: "Desperdicio", conteo: "Conteo", edicion: "Corrección a mano", ajuste: "Ajuste" };
@@ -1410,7 +1533,11 @@ function InvPlanilla({ a }) {
         prodHoy: {
             f: "prod",
             w: W.num + 12,
-            th: React.createElement("th", { style: { ...thN, background: "#FFF2CC", color: "#7A4500" }, title: "Escrib\u00ED lo que sali\u00F3 y apret\u00E1 Enter. Con receta, descuenta los insumos." }, "\u270D\uFE0F Producido hoy"),
+            th: (React.createElement("th", { style: { ...thN, background: "#FFF2CC", color: "#7A4500", whiteSpace: "normal", lineHeight: 1.15, padding: "2px 4px" }, title: "Escrib\u00ED lo que sali\u00F3 y apret\u00E1 Enter. Con receta, descuenta los insumos." },
+                "\u270D\uFE0F Producido hoy",
+                React.createElement("select", { value: quien, onClick: (e) => e.stopPropagation(), onChange: (e) => elegirQuien(e.target.value), title: "Qui\u00E9n produce (queda recordado)", style: { display: "block", width: "100%", marginTop: 2, border: `1px solid ${quien ? XL.borde : "#E8A0A8"}`, borderRadius: 3, fontSize: ".66rem", padding: "0 1px", background: quien ? "#fff" : "#FFC7CE", color: XL.texto } },
+                    React.createElement("option", { value: "" }, "\u00BFqui\u00E9n?"),
+                    emps.map((n) => (React.createElement("option", { key: n, value: n }, n)))))),
             td: (r) => (React.createElement("td", { style: { ...base, padding: 0, background: "#FFF9E6" } },
                 React.createElement("input", { "data-col": "prodhoy", inputMode: "decimal", placeholder: "cargar", value: prodTxt[r.s.id] || "", disabled: busyP, onChange: (e) => setProdTxt((p) => ({ ...p, [r.s.id]: e.target.value })), onKeyDown: async (e) => {
                         if (e.key === "Enter") {
@@ -1628,13 +1755,13 @@ function InvPlanilla({ a }) {
                 ? [C.mn, C.mx, C.sug, C.stock, C.prom, C.unidad]
                 : [C.unidad, C.stock, C.prom, C.mn, C.mx, C.sug]
             : cel
-                ? [C.sup, esProd ? C.prodHoy : C.limpHoy, C.hoyIng, C.hoyVen, C.est, C.ped, ...diasCols, C.min, C.max, C.unidad, C.ultimo, C.contado]
-                : [C.unidad, C.sup, esProd ? C.prodHoy : C.limpHoy, C.hoyIng, C.hoyVen, ...diasCols, C.min, C.max, C.est, C.ped, C.ultimo, C.contado];
+                ? [C.sup, ...(esProd ? [C.prodHoy] : []), C.hoyIng, C.hoyVen, C.est, C.ped, ...diasCols, C.min, C.max, C.unidad, C.ultimo, C.contado]
+                : [C.unidad, C.sup, ...(esProd ? [C.prodHoy] : []), C.hoyIng, C.hoyVen, ...diasCols, C.min, C.max, C.est, C.ped, C.ultimo, C.contado];
     if (!a.soloLectura && modo === "normal")
         orden.push(C.acc);
     // En compu, Unidad · Stock actual · Ingresó hoy · Vendido hoy quedan fijas al lado del producto y la semana se desliza
     // por debajo; al abrir, la planilla se corre sola hasta ayer y hoy.
-    const nFijas = !cel && modo === "normal" ? 5 : 0;
+    const nFijas = !cel && modo === "normal" ? (esProd ? 5 : 4) : 0;
     const izq = [];
     {
         let x = W.n + W.prod;
@@ -1673,18 +1800,19 @@ function InvPlanilla({ a }) {
     const detS = det ? a.stock.find((x) => x.id === det.sid) : null;
     const detMovs = detS ? (detS.movimientos || []).filter((m) => { const t = new Date(m.fecha).getTime(); return t >= det.S && t < det.S + DIA_MS; }).sort((x, y) => new Date(x.fecha) - new Date(y.fecha)) : [];
     return (React.createElement(React.Fragment, null,
-        modo === "normal" ? (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, fontSize: ".8rem", background: "#FFF9E6", border: "1px solid #E0C97A", borderRadius: 6, padding: "6px 10px", color: "#7A4500" } },
-            React.createElement("b", null, esProd ? "✍️ ¿Quién produce?" : "✂️ ¿Quién limpia?"),
-            React.createElement("select", { value: quien, onChange: (e) => elegirQuien(e.target.value), style: { border: `1px solid ${XL.borde}`, borderRadius: 4, padding: "3px 6px", fontSize: ".8rem", background: quien ? "#fff" : "#FFC7CE" } },
-                React.createElement("option", { value: "" }, "\u2014 eleg\u00ED \u2014"),
-                emps.map((n) => (React.createElement("option", { key: n, value: n }, n)))),
-            React.createElement("span", { style: { color: XL.gris } },
-                filtroHoy ? (React.createElement("button", { onClick: () => setFiltroHoy(null), style: { ...btn("#1E5E3C", "#fff"), marginRight: 6 } },
-                    "Mostrando solo lo que ",
-                    FILTROS[filtroHoy],
-                    " \u00B7 \u2715 ver todos")) : null,
-                esProd ? "Escribí en ✍️ Producido hoy lo que salió y apretá Enter (con receta descuenta los insumos)." : "En ✂️ Limpiado hoy cargá el peso inicial y lo que quedó: la diferencia sale como merma.",
-                " Para corregir, toc\u00E1 el n\u00FAmero del d\u00EDa."))) : null,
+        modo === "normal" && (filtroHoy || !esProd) ? (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6, fontSize: ".78rem" } },
+            !esProd ? (React.createElement(React.Fragment, null,
+                React.createElement("button", { onClick: () => abrirLimp(null), style: btn("#FFF2CC", "#7A4500"), title: "Registrar la limpieza o el porcionado de un insumo (peso inicial y lo que qued\u00F3)" }, "\u2702\uFE0F Registrar limpieza"),
+                React.createElement("button", { onClick: () => setFiltroHoy(filtroHoy === "limp" ? null : "limp"), style: btn(filtroHoy === "limp" ? "#1E5E3C" : "#EFEFEF", filtroHoy === "limp" ? "#fff" : "#444") },
+                    "\u2702\uFE0F Limpiezas de hoy (",
+                    nLimpHoy,
+                    ")",
+                    filtroHoy === "limp" ? " ✕" : ""))) : null,
+            filtroHoy && filtroHoy !== "limp" ? (React.createElement("button", { onClick: () => setFiltroHoy(null), style: btn("#1E5E3C", "#fff") },
+                "Mostrando solo lo que ",
+                FILTROS[filtroHoy],
+                " \u00B7 \u2715 ver todos")) : null)) : null,
+        limpM ? LimpiezaModal() : null,
         det && detS ? (React.createElement("div", { onClick: () => setDet(null), style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.35)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 12 } },
             React.createElement("div", { onClick: (e) => e.stopPropagation(), style: { background: "#fff", borderRadius: 8, padding: 14, width: "min(560px,100%)", maxHeight: "80vh", overflow: "auto", fontFamily: "Calibri, Carlito, 'Segoe UI', system-ui, sans-serif" } },
                 React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 } },
@@ -1776,7 +1904,13 @@ function InvPlanilla({ a }) {
                                     nro++;
                                     return (React.createElement("tr", { key: s.id },
                                         React.createElement("td", { style: { ...base, ...fijo1, background: XL.cab, color: XL.gris, textAlign: "center", fontSize: ".66rem", padding: 0 } }, nro),
-                                        React.createElement("td", { style: { ...base, ...fijo2, background: "#fff", fontWeight: 600, whiteSpace: cel ? "normal" : "nowrap", lineHeight: cel ? 1.1 : "normal", fontSize: cel ? ".7rem" : fs }, title: `${s.nombre}${s.sector ? ` · ${s.sector}` : ""}${s.zona ? ` · 📍 ${s.zona}` : ""}` }, cel ? React.createElement("div", { style: { maxHeight: "2.25em", overflow: "hidden" } }, s.nombre) : s.nombre),
+                                        React.createElement("td", { style: { ...base, ...fijo2, background: "#fff", fontWeight: 600, whiteSpace: cel ? "normal" : "nowrap", lineHeight: cel ? 1.1 : "normal", fontSize: cel ? ".7rem" : fs }, title: `${s.nombre}${s.sector ? ` · ${s.sector}` : ""}${s.zona ? ` · 📍 ${s.zona}` : ""}` },
+                                            cel ? React.createElement("div", { style: { maxHeight: "2.25em", overflow: "hidden" } }, s.nombre) : s.nombre,
+                                            !esProd && modo === "normal" && seLimpia(s) ? (React.createElement("button", { onClick: () => abrirLimp(s), title: "Registrar limpieza (peso inicial y lo que qued\u00F3)", style: { border: "none", background: r.hoyMerma ? "#FFF2CC" : "none", cursor: "pointer", fontSize: ".78rem", padding: "0 3px", marginLeft: 4, borderRadius: 3 } },
+                                                "\u2702\uFE0F",
+                                                r.hoyMerma ? React.createElement("span", { style: { fontSize: ".64rem", color: "#9C0006" } },
+                                                    " \u2212",
+                                                    fmt(r.hoyMerma)) : null)) : null),
                                         orden.map((c, i) => fijar(React.cloneElement(c.td(r), { key: i }), i, false))));
                                 })));
                     }),
@@ -3729,7 +3863,7 @@ if(!catGasto||!montoPago){toast("Elegí una categoría e ingresá el monto");ret
 const Sec=({id,title,children})=>/*#__PURE__*/React.createElement("div",{id:"mancie-"+id,style:{marginBottom:20,scrollMarginTop:8}},/*#__PURE__*/React.createElement("h4",{style:{fontFamily:"Georgia,serif",fontSize:"1.02rem",color:"#2C1A0E",margin:"0 0 6px",borderBottom:"1px solid #E8DCC8",paddingBottom:4}},title),/*#__PURE__*/React.createElement("div",{style:{fontSize:".84rem",color:"#4A3B2C",lineHeight:1.65}},children));const Paso=({n,t,children})=>/*#__PURE__*/React.createElement("div",{style:{display:"flex",gap:10,marginBottom:12}},/*#__PURE__*/React.createElement("div",{style:{flexShrink:0,width:26,height:26,borderRadius:"50%",background:"#2C1A0E",color:"#fff",fontSize:".78rem",fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center"}},n),/*#__PURE__*/React.createElement("div",null,/*#__PURE__*/React.createElement("b",null,t),/*#__PURE__*/React.createElement("br",null),children));const Nota=({c="#FFF6E5",b="#E8C77A",children})=>/*#__PURE__*/React.createElement("div",{style:{background:c,border:`1px solid ${b}`,borderRadius:8,padding:"8px 10px",margin:"8px 0",fontSize:".8rem"}},children);const IDX=[["cajas","1. Cajas y cambio"],["antes","2. Antes de abrir la app"],["pasos","3. Las 3 pantallas"],["resultado","4. El resultado"],["problemas","5. Si algo sale mal"],["check","6. Checklist"]];const ir=id=>{const el=document.getElementById("mancie-"+id);if(el)el.scrollIntoView({behavior:"smooth",block:"start"});};const th={padding:"6px",textAlign:"left",fontSize:".66rem",color:"#7B7063",textTransform:"uppercase",borderBottom:"2px solid #E8DCC8",background:"#F9F6F1"};const td={padding:"6px",borderBottom:"1px solid #F1ECE4",verticalAlign:"top"};return/*#__PURE__*/React.createElement("div",{style:{position:"fixed",inset:0,background:"rgba(44,26,14,.55)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:12},onClick:onClose},/*#__PURE__*/React.createElement("div",{style:{background:"#fff",borderRadius:16,padding:"22px 18px",width:"100%",maxWidth:640,maxHeight:"92vh",overflowY:"auto"},onClick:e=>e.stopPropagation()},/*#__PURE__*/React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}},/*#__PURE__*/React.createElement("span",{style:{fontFamily:"Georgia,serif",fontSize:"1.2rem",color:"#2C1A0E"}},"📖 Cómo hacer el cierre de caja"),/*#__PURE__*/React.createElement("button",{onClick:onClose,style:{background:"none",border:"none",fontSize:"1.3rem",cursor:"pointer",color:"#7B7063"}},"✕")),/*#__PURE__*/React.createElement("div",{style:{fontSize:".76rem",color:"#7B7063",marginBottom:12}},"Para quien lo hace por primera vez. Se hacen ",/*#__PURE__*/React.createElement("b",null,"3 cierres por día"),": Salón, Mostrador Día y Mostrador Noche. Son ",/*#__PURE__*/React.createElement("b",null,"3 pantallas"),": caja y quién · cargar lo que contaste · resumen y guardar. Actualizado: 7/10/2026."),/*#__PURE__*/React.createElement("div",{style:{display:"flex",flexWrap:"wrap",gap:6,marginBottom:18}},IDX.map(([id,l])=>/*#__PURE__*/React.createElement("button",{key:id,onClick:()=>ir(id),style:{padding:"5px 10px",borderRadius:20,border:"1px solid #E8DCC8",background:"#F9F6F1",color:"#2C1A0E",fontSize:".72rem",cursor:"pointer",fontFamily:"inherit"}},l))),/*#__PURE__*/React.createElement("div",{style:{background:"#FFF4E5",border:"1px solid #F5C99A",borderRadius:8,padding:"10px 12px",fontSize:".84rem",color:"#4A3B2C",marginBottom:16}},/*#__PURE__*/React.createElement("b",null,"Desde el 8/10/2026 el cierre se hace en Fudo")," (Ventas → Arqueos de caja) y la app lo lee sola. Este manual queda para la ",/*#__PURE__*/React.createElement("b",null,"carga manual de respaldo"),", solo si Fudo no anda."),/*#__PURE__*/React.createElement(Sec,{id:"cajas",title:"1. Las cajas y el cambio"},/*#__PURE__*/React.createElement("div",{style:{overflowX:"auto"}},/*#__PURE__*/React.createElement("table",{style:{width:"100%",borderCollapse:"collapse",fontSize:".78rem",minWidth:460}},/*#__PURE__*/React.createElement("thead",null,/*#__PURE__*/React.createElement("tr",null,/*#__PURE__*/React.createElement("th",{style:th},"Caja en la app"),/*#__PURE__*/React.createElement("th",{style:th},"Qué cobra"),/*#__PURE__*/React.createElement("th",{style:th},"Cambio"),/*#__PURE__*/React.createElement("th",{style:th},"Quién y cuándo cierra"))),/*#__PURE__*/React.createElement("tbody",null,/*#__PURE__*/React.createElement("tr",null,/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"🍽️ Salón")),/*#__PURE__*/React.createElement("td",{style:td},"Las mesas"),/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"$25.000")),/*#__PURE__*/React.createElement("td",{style:td},"La última persona del salón, al cierre del local")),/*#__PURE__*/React.createElement("tr",{style:{background:"#F9F6F1"}},/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"🥡 Mostrador Día")),/*#__PURE__*/React.createElement("td",{style:td},"Para llevar + Rappi, Uber y ML"),/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"$25.000")),/*#__PURE__*/React.createElement("td",{style:td},"Quien está en mostrador, en el cambio de caja (16 hs aprox.)")),/*#__PURE__*/React.createElement("tr",null,/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"🌙 Mostrador Noche")),/*#__PURE__*/React.createElement("td",{style:td},"Para llevar + apps · ",/*#__PURE__*/React.createElement("b",null,"y el posnet de todo el día")),/*#__PURE__*/React.createElement("td",{style:td},/*#__PURE__*/React.createElement("b",null,"$25.000")),/*#__PURE__*/React.createElement("td",{style:td},"La última persona en mostrador, al cierre del local"))))),/*#__PURE__*/React.createElement(Nota,null,"El cambio no es venta: queda siempre en la caja para el turno siguiente y ",/*#__PURE__*/React.createElement("b",null,"nunca se carga")," en el cierre."),/*#__PURE__*/React.createElement(Nota,null,"El ",/*#__PURE__*/React.createElement("b",null,"posnet")," es uno solo y está en el mostrador: por eso lo carga ",/*#__PURE__*/React.createElement("b",null,"solo el Mostrador Noche"),", con el total del día (cierre de lote). Salón y Mostrador Día no lo cargan.")),/*#__PURE__*/React.createElement(Sec,{id:"antes",title:"2. Antes de abrir la app"},/*#__PURE__*/React.createElement(Paso,{n:"1",t:"Cerrá en Fudo lo que se cobró."},"Mesas cobradas y cerradas; delivery y para llevar pasados a Entregado. Lo que quede abierto no frena el cierre: aparece en el resumen."),/*#__PURE__*/React.createElement(Paso,{n:"2",t:"Dejá el cambio en la caja"},"($25.000 en todas las cajas) y contá el resto del efectivo, dos veces."),/*#__PURE__*/React.createElement(Paso,{n:"3",t:"Mirá el total de Mercado Pago y de la terminal de tarjetas"},"de tu turno. En Mostrador Noche, hacé también el cierre de lote del posnet.")),/*#__PURE__*/React.createElement(Sec,{id:"pasos",title:"3. Las 3 pantallas"},/*#__PURE__*/React.createElement(Paso,{n:"1",t:"Caja y quién cierra."},"Tocá tu caja (las ya cerradas aparecen con ✓ y no se pueden tocar) y tu nombre. En Mostrador Día elegí la hora real del cambio de caja. La fecha de arriba ya es la correcta: después de medianoche sigue siendo la del día que empezó."),/*#__PURE__*/React.createElement(Paso,{n:"2",t:"Cargá lo que contaste, todo junto."},"Efectivo (sin el cambio; podés usar 🧮 Contar por billetes), Mercado Pago y Tarjetas. Mostrador: también Apps. Mostrador Noche: también el Posnet del día. Transferencias/ML viene de Fudo. Si podés, sacale una ",/*#__PURE__*/React.createElement("b",null,"📷 foto al cierre de Fudo")," (y al lote del posnet)."),/*#__PURE__*/React.createElement(Paso,{n:"3",t:"Resumen y Guardar."},"Ves una tabla: lo que cargaste, lo que dice Fudo y la diferencia de cada medio. Si hay diferencia, escribí qué pasó. Tocá ",/*#__PURE__*/React.createElement("b",null,"Guardar cierre")," y esperá el ",/*#__PURE__*/React.createElement("b",null,"\"✅ Cierre registrado\""),". Si algo está mal, ",/*#__PURE__*/React.createElement("b",null,"← Atrás")," y corregilo.")),/*#__PURE__*/React.createElement(Sec,{id:"resultado",title:"4. Cómo leer el resumen"},/*#__PURE__*/React.createElement("ul",{style:{margin:"6px 0",paddingLeft:18}},/*#__PURE__*/React.createElement("li",null,/*#__PURE__*/React.createElement("b",{style:{color:"#2D6A4F"}},"✓ Cierra"),": todo coincide con Fudo. Guardá."),/*#__PURE__*/React.createElement("li",null,/*#__PURE__*/React.createElement("b",{style:{color:"#C0392B"}},"−$ (falta)")," en efectivo: volvé a contar. Si sigue faltando, guardalo con el número real y explicá. ",/*#__PURE__*/React.createElement("b",null,"Nunca se acomoda el número para que dé.")),/*#__PURE__*/React.createElement("li",null,/*#__PURE__*/React.createElement("b",{style:{color:"#B7860B"}},"Falta en un medio y sobra en otro")," (ej. −$5.000 tarjetas y +$5.000 MP): casi siempre es un cobro marcado con el medio equivocado en Fudo. Anotá cuál."),/*#__PURE__*/React.createElement("li",null,/*#__PURE__*/React.createElement("b",null,"Pedidos abiertos en Fudo")," (cuadro amarillo): no frenan. Si una mesa ",/*#__PURE__*/React.createElement("b",null,"se fue sin pagar"),", tocá ese botón: queda anotada y no vuelve a aparecer (si después se cobra, entra como sobrante). Si sigue abierta de verdad, tocá \"Sigue abierta\". Si te olvidaste de cerrarla y se cobró, cerrala en Fudo y tocá 🔄 revisar Fudo."),/*#__PURE__*/React.createElement("li",null,/*#__PURE__*/React.createElement("b",null,"A cuenta corriente"),": consumos anotados a la cuenta de alguien. No entra plata, no se cuenta.")),/*#__PURE__*/React.createElement(Nota,{c:"#EAF5F0",b:"#A9D5BF"},"Si hay diferencia, la observación es obligatoria. Al día siguiente los dueños reciben un resumen de todos los cierres.")),/*#__PURE__*/React.createElement(Sec,{id:"problemas",title:"5. Si algo sale mal"},/*#__PURE__*/React.createElement("div",{style:{overflowX:"auto"}},/*#__PURE__*/React.createElement("table",{style:{width:"100%",borderCollapse:"collapse",fontSize:".78rem",minWidth:420}},/*#__PURE__*/React.createElement("thead",null,/*#__PURE__*/React.createElement("tr",null,/*#__PURE__*/React.createElement("th",{style:th},"Te pasa esto"),/*#__PURE__*/React.createElement("th",{style:th},"Qué hacés"))),/*#__PURE__*/React.createElement("tbody",null,[["Fudo dice menos de lo que cobraste","Esperá un minuto y tocá 🔄 actualizar: Fudo puede tardar en pasar lo último"],["Dice que no se pudo leer Fudo","Cargá lo tuyo y la venta del sistema (total de Fudo) a mano. Avisale a la encargada"],["Mi caja aparece como ya cerrada","No cargues otro. Avisale a la encargada"],["Guardé y estaba mal","No cargues otro. La encargada lo corrige desde Admin, con un motivo"],["No se pudo subir la foto","El cierre quedó guardado igual: mandale la foto a la encargada por WhatsApp"],["Arriba aparece \"Hay una versión nueva de la app\"","Tocá el cartel para actualizar (si estás en medio de un cierre, terminalo primero)"],["Sale un error al guardar","Revisá la conexión y tocá Guardar de nuevo"]].map(([a,b],i)=>/*#__PURE__*/React.createElement("tr",{key:i,style:{background:i%2?"#F9F6F1":"#fff"}},/*#__PURE__*/React.createElement("td",{style:td},a),/*#__PURE__*/React.createElement("td",{style:td},b))))))),/*#__PURE__*/React.createElement(Sec,{id:"check",title:"6. Checklist rápido"},["Cambio de $25.000 separado (queda en la caja)","Efectivo contado dos veces, sin el cambio","MP y tarjetas mirados en la app/terminal","Mostrador Noche: cierre de lote del posnet","Foto del cierre de Fudo","Diferencias explicadas","\"✅ Cierre registrado\""].map(t=>/*#__PURE__*/React.createElement("div",{key:t},"☐ ",t))),/*#__PURE__*/React.createElement("button",{onClick:onClose,style:{width:"100%",padding:13,borderRadius:10,border:"none",background:"#2C1A0E",color:"#fff",fontWeight:700,cursor:"pointer"}},"Entendido")));}// Aviso de versión nueva (auditoría de cierres 6/10/2026): el build reemplaza __APP_VERSION__ por la fecha/hora del
 // build en el <meta name="app-version"> y acá. Cada 5 min (y al volver a la pestaña) se baja el index.html sin caché y
 // si la versión publicada es otra, aparece un cartel para recargar. Si no se reemplazó el marcador, no hace nada.
-const APP_VERSION="202612131230";function VersionAviso(){const[nueva,setNueva]=useState(false);useEffect(()=>{if(APP_VERSION.indexOf("__")===0)return;let vivo=true;const chequear=async()=>{try{const r=await fetch(location.pathname+"?v="+Date.now(),{cache:"no-store"});if(!r.ok)return;const t=await r.text();const m=t.match(/<meta name="app-version" content="([^"]+)">/);if(vivo&&m&&m[1]!==APP_VERSION&&m[1].indexOf("__")!==0)setNueva(true);}catch(e){}};chequear();const iv=setInterval(chequear,5*60000);const vis=()=>{if(!document.hidden)chequear();};document.addEventListener("visibilitychange",vis);return()=>{vivo=false;clearInterval(iv);document.removeEventListener("visibilitychange",vis);};},[]);if(!nueva)return null;return/*#__PURE__*/React.createElement("div",{onClick:()=>location.reload(),style:{position:"sticky",top:0,zIndex:900,background:"#B7860B",color:"#fff",padding:"11px 14px",borderRadius:10,margin:"0 0 12px",fontWeight:700,cursor:"pointer",textAlign:"center",boxShadow:"0 2px 10px rgba(0,0,0,.15)"}},"🔄 Hay una versión nueva de la app — tocá acá para actualizar");}const CIE_CARD={background:"#fff",borderRadius:18,padding:20,boxShadow:"0 2px 14px rgba(44,26,14,.08)"};const CIE_H={fontFamily:"Georgia,serif",fontSize:"1.3rem",margin:"0 0 4px",color:"#2C1A0E"};const CIE_SUB={color:"#7B7063",fontSize:".85rem",margin:"0 0 18px",lineHeight:1.45};const CIE_BIG={width:"100%",display:"flex",alignItems:"center",gap:12,padding:14,borderRadius:14,border:"2px solid #E8DCC8",background:"#F9F6F1",cursor:"pointer",marginBottom:10,textAlign:"left",font:"inherit",color:"#2C1A0E"};const CIE_BIG_SEL={borderColor:"#2C1A0E",background:"#fff",boxShadow:"0 0 0 3px rgba(44,26,14,.08)"};const CIE_TAG={fontSize:".68rem",fontWeight:700,padding:"3px 8px",borderRadius:10,whiteSpace:"nowrap"};const CIE_CHIP={display:"inline-block",padding:"9px 14px",borderRadius:22,border:"none",background:"#F2EAE0",color:"#2C1A0E",fontWeight:600,fontSize:".88rem",margin:"0 6px 8px 0",cursor:"pointer"};const CIE_CHIP_SEL={background:"#2C1A0E",color:"#fff"};const CIE_BTN={width:"100%",padding:15,borderRadius:12,border:"none",background:"#2C1A0E",color:"#fff",fontWeight:700,fontSize:"1rem",cursor:"pointer",marginTop:16};const CIE_OFF={opacity:.35,cursor:"default"};const CIE_GHOST={background:"none",border:"none",color:"#7B7063",fontWeight:600,cursor:"pointer",padding:"8px 0",fontSize:".85rem"};const CIE_ALERT={background:"#FFF0EF",color:"#C0392B",borderRadius:12,padding:"12px 14px",fontSize:".84rem",fontWeight:600,marginBottom:14};const CIE_OK={background:"#EAF5F0",color:"#2D6A4F"};const CIERRES_HELP="Tres cierres por día, cada uno con su cambio fijo (no es venta, nunca se carga):\n$25.000 en todas las cajas (Salón, Mostrador Día y Mostrador Noche).\n\nEl cierre son 3 pantallas:\n1. Caja y quién cierra (en Mostrador Día, la hora real del cambio de caja).\n2. Cargar lo que contaste, todo junto: efectivo sin el cambio, Mercado Pago, Tarjetas; mostrador también Apps. El POSNET es uno solo: lo carga solo Mostrador Noche, con el total del día (cierre de lote), y se compara con Fudo Salón + Mostrador. Foto del cierre de Fudo (opcional).\n3. Resumen: tabla cargado vs Fudo por medio. Si hay diferencia, la observación es obligatoria. Guardar.\n\n• Pedidos abiertos en Fudo no frenan el cierre: aparecen en el resumen. \"Se fue sin pagar\" lo anota y no vuelve a aparecer.\n• Fecha = día de trabajo: después de medianoche (antes de las 6) va con la fecha del día que empezó. Para un cierre atrasado tocá \"cambiar\".\n• Si Fudo no responde, se carga a mano la venta del sistema (queda marcado).\n• Un cierre ya cargado se corrige desde Admin (pide motivo), no cargando otro.\n• Diferencias mayores al 3% se marcan con ⚠️ en el historial.";// CIERRES = ARQUEOS DE FUDO (8/10/2026, Adrian + Pela: "la mayor automatización posible y achicar el error humano").
+const APP_VERSION="202612131300";function VersionAviso(){const[nueva,setNueva]=useState(false);useEffect(()=>{if(APP_VERSION.indexOf("__")===0)return;let vivo=true;const chequear=async()=>{try{const r=await fetch(location.pathname+"?v="+Date.now(),{cache:"no-store"});if(!r.ok)return;const t=await r.text();const m=t.match(/<meta name="app-version" content="([^"]+)">/);if(vivo&&m&&m[1]!==APP_VERSION&&m[1].indexOf("__")!==0)setNueva(true);}catch(e){}};chequear();const iv=setInterval(chequear,5*60000);const vis=()=>{if(!document.hidden)chequear();};document.addEventListener("visibilitychange",vis);return()=>{vivo=false;clearInterval(iv);document.removeEventListener("visibilitychange",vis);};},[]);if(!nueva)return null;return/*#__PURE__*/React.createElement("div",{onClick:()=>location.reload(),style:{position:"sticky",top:0,zIndex:900,background:"#B7860B",color:"#fff",padding:"11px 14px",borderRadius:10,margin:"0 0 12px",fontWeight:700,cursor:"pointer",textAlign:"center",boxShadow:"0 2px 10px rgba(0,0,0,.15)"}},"🔄 Hay una versión nueva de la app — tocá acá para actualizar");}const CIE_CARD={background:"#fff",borderRadius:18,padding:20,boxShadow:"0 2px 14px rgba(44,26,14,.08)"};const CIE_H={fontFamily:"Georgia,serif",fontSize:"1.3rem",margin:"0 0 4px",color:"#2C1A0E"};const CIE_SUB={color:"#7B7063",fontSize:".85rem",margin:"0 0 18px",lineHeight:1.45};const CIE_BIG={width:"100%",display:"flex",alignItems:"center",gap:12,padding:14,borderRadius:14,border:"2px solid #E8DCC8",background:"#F9F6F1",cursor:"pointer",marginBottom:10,textAlign:"left",font:"inherit",color:"#2C1A0E"};const CIE_BIG_SEL={borderColor:"#2C1A0E",background:"#fff",boxShadow:"0 0 0 3px rgba(44,26,14,.08)"};const CIE_TAG={fontSize:".68rem",fontWeight:700,padding:"3px 8px",borderRadius:10,whiteSpace:"nowrap"};const CIE_CHIP={display:"inline-block",padding:"9px 14px",borderRadius:22,border:"none",background:"#F2EAE0",color:"#2C1A0E",fontWeight:600,fontSize:".88rem",margin:"0 6px 8px 0",cursor:"pointer"};const CIE_CHIP_SEL={background:"#2C1A0E",color:"#fff"};const CIE_BTN={width:"100%",padding:15,borderRadius:12,border:"none",background:"#2C1A0E",color:"#fff",fontWeight:700,fontSize:"1rem",cursor:"pointer",marginTop:16};const CIE_OFF={opacity:.35,cursor:"default"};const CIE_GHOST={background:"none",border:"none",color:"#7B7063",fontWeight:600,cursor:"pointer",padding:"8px 0",fontSize:".85rem"};const CIE_ALERT={background:"#FFF0EF",color:"#C0392B",borderRadius:12,padding:"12px 14px",fontSize:".84rem",fontWeight:600,marginBottom:14};const CIE_OK={background:"#EAF5F0",color:"#2D6A4F"};const CIERRES_HELP="Tres cierres por día, cada uno con su cambio fijo (no es venta, nunca se carga):\n$25.000 en todas las cajas (Salón, Mostrador Día y Mostrador Noche).\n\nEl cierre son 3 pantallas:\n1. Caja y quién cierra (en Mostrador Día, la hora real del cambio de caja).\n2. Cargar lo que contaste, todo junto: efectivo sin el cambio, Mercado Pago, Tarjetas; mostrador también Apps. El POSNET es uno solo: lo carga solo Mostrador Noche, con el total del día (cierre de lote), y se compara con Fudo Salón + Mostrador. Foto del cierre de Fudo (opcional).\n3. Resumen: tabla cargado vs Fudo por medio. Si hay diferencia, la observación es obligatoria. Guardar.\n\n• Pedidos abiertos en Fudo no frenan el cierre: aparecen en el resumen. \"Se fue sin pagar\" lo anota y no vuelve a aparecer.\n• Fecha = día de trabajo: después de medianoche (antes de las 6) va con la fecha del día que empezó. Para un cierre atrasado tocá \"cambiar\".\n• Si Fudo no responde, se carga a mano la venta del sistema (queda marcado).\n• Un cierre ya cargado se corrige desde Admin (pide motivo), no cargando otro.\n• Diferencias mayores al 3% se marcan con ⚠️ en el historial.";// CIERRES = ARQUEOS DE FUDO (8/10/2026, Adrian + Pela: "la mayor automatización posible y achicar el error humano").
 // El cierre se hace UNA sola vez, en Fudo (Ventas → Arqueos de caja). Supabase sincroniza los arqueos cada 10 min
 // (fudo_priv.sync_arqueos, cron fudo-arqueos-sync) y la app los lee con la RPC arqueos_fudo (solo rol full).
 // Cada pago cae en la caja del usuario de Fudo que lo cobra → una mesa cobrada en el mostrador queda en el mostrador.
