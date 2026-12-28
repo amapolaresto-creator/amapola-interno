@@ -4,12 +4,14 @@
 //   2. borra funciones o constantes de primer nivel que existían (como el bloque del Plan que se perdió el 11/12);
 //   3. vuelve atrás lo que cambió la versión anterior (señal de que se trabajó sobre una copia vieja);
 //   4. toca el módulo 🔮 Plan sin que el mensaje del commit lo autorice;
-//   5. trae un número de versión (APP_VERSION) menor o igual al de la versión anterior.
+//   5. trae un número de versión (APP_VERSION) menor o igual al de la versión anterior;
+//   6. usa un nombre que no está definido en ningún lado (28/12/2026: "catalogo" por "catalogoStock" dejó la app en blanco).
 //
 // Excepciones a propósito, escritas en el mensaje del commit:
 //   [quitar: nombre1, nombre2]  borrar esas funciones o constantes a propósito
 //   [volver-atras]              deshacer a propósito lo que hizo la versión anterior
 //   [toca-plan]                 cambio en el Plan pedido por Adri
+//   [global: nombre]            ese nombre lo trae el navegador o una librería (mejor: sumarlo a GLOBALES en sin-definir.js)
 //
 // Uso:
 //   node scripts/control-version.js                compara contra origin/main (antes de subir)
@@ -21,6 +23,7 @@ const path = require("path");
 const { execSync } = require("child_process");
 const vm = require("vm");
 const acorn = require("./acorn.js");
+const { sinDefinir, scriptsDe } = require("./sin-definir.js");
 
 const RAIZ = path.join(__dirname, "..");
 const ARCHIVO = "index.html";
@@ -65,16 +68,21 @@ function declaraciones(html) {
 function terminar(problemas, avisos) {
   for (const a of avisos) console.log("ℹ️  " + a);
   if (!problemas.length) {
-    console.log("✅ Control de versión OK: no se borró nada y no se pisó la versión anterior.");
+    console.log("✅ Control de versión OK: no se borró nada, no se pisó la versión anterior y no hay nombres sin definir.");
     process.exit(enVercel ? 1 : 0); // en Vercel, 1 = seguir con el deploy
   }
   console.log("\n⛔ ESTA VERSIÓN NO SE PUBLICA. Problemas encontrados:\n");
   problemas.forEach((p, i) => console.log(`${i + 1}. ${p}\n`));
+  if (soloSinDefinir) {
+    console.log("Qué hacer: corregir esos nombres, subir el número de versión y volver a subir.");
+    process.exit(enVercel ? 0 : 1);
+  }
   console.log("Qué hacer: bajar la última versión de GitHub (main), volver a aplicar el cambio sobre esa y subirla de nuevo.");
   console.log("Si algo de esto es a propósito, escribilo en el mensaje del commit: [quitar: nombre], [volver-atras] o [toca-plan].");
   process.exit(enVercel ? 0 : 1); // en Vercel, 0 = cancelar el deploy
 }
 
+let soloSinDefinir = false;
 const problemas = [];
 const avisos = [];
 
@@ -90,6 +98,30 @@ try {
   problemas.push(`El código de ${ARCHIVO} tiene un error de sintaxis y la app no cargaría: ${e.message}`);
   terminar(problemas, avisos);
 }
+
+const mensaje =
+  process.env.VERCEL_GIT_COMMIT_MESSAGE ||
+  (refArg || enVercel ? git("log -1 --format=%B") : "") ||
+  process.env.MENSAJE_COMMIT ||
+  "";
+
+// 6. Nombres sin definir, en la app y en las páginas sueltas
+const globalOk = new Set([...mensaje.matchAll(/\[global:([^\]]*)\]/gi)].flatMap((m) => m[1].split(/[ ,]+/).filter(Boolean)));
+for (const f of fs.readdirSync(RAIZ).filter((x) => x.endsWith(".html"))) {
+  let h;
+  try {
+    h = sinDefinir(scriptsDe(f === ARCHIVO ? nuevo : fs.readFileSync(path.join(RAIZ, f), "utf8")), globalOk);
+  } catch (e) {
+    problemas.push(`El código de ${f} tiene un error de sintaxis: ${e.message}`);
+    continue;
+  }
+  if (h.length)
+    problemas.push(
+      `${f} usa nombres que no están definidos y puede quedar en blanco:\n` + h.slice(0, 15).map((x) => `   · ${x.nombre} → …${x.cerca}…`).join("\n"),
+    );
+}
+soloSinDefinir = problemas.length > 0;
+const antes = problemas.length;
 
 // Versión de referencia: en Vercel, la última publicada; si no, la indicada o origin/main.
 let ref = refArg || null;
@@ -114,11 +146,6 @@ const B = declaraciones(base);
 const antBase = archivoEn(ref + "^");
 const P = antBase ? declaraciones(antBase) : null;
 
-const mensaje =
-  process.env.VERCEL_GIT_COMMIT_MESSAGE ||
-  (refArg || enVercel ? git("log -1 --format=%B") : "") ||
-  process.env.MENSAJE_COMMIT ||
-  "";
 const quitarOk = new Set(
   [...mensaje.matchAll(/\[quitar:([^\]]*)\]/gi)].flatMap((m) => m[1].split(/[ ,]+/).filter(Boolean)),
 );
@@ -174,4 +201,5 @@ const vB = version(base),
 if (vB && vN && !(vN > vB))
   problemas.push(`El número de versión (APP_VERSION ${vN}) no es mayor que el de la versión anterior (${vB}). O es una copia vieja o falta subir el número.`);
 
+if (problemas.length > antes) soloSinDefinir = false;
 terminar(problemas, avisos);

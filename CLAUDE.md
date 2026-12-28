@@ -23,7 +23,8 @@ Adri y el Pela suben cambios desde **cuentas distintas**, así que estas reglas 
 2. se borró alguna función o constante de primer nivel que existía;
 3. se deshace lo que cambió la versión anterior (señal de copia vieja);
 4. se tocó el Plan sin `[toca-plan]`;
-5. el número de versión (`APP_VERSION`) no es mayor que el anterior.
+5. el número de versión (`APP_VERSION`) no es mayor que el anterior;
+6. se usa un nombre que no está definido en ningún lado (`scripts/sin-definir.js`; revisa también las páginas sueltas).
 
 Corre en tres lugares:
 
@@ -36,6 +37,7 @@ Si algo es a propósito, se escribe en el mensaje del commit:
 - `[quitar: nombre1, nombre2]` → borrar esas funciones o constantes a propósito
 - `[volver-atras]` → deshacer a propósito lo que hizo la versión anterior
 - `[toca-plan]` → cambio en el Plan pedido por Adri
+- `[global: nombre]` → ese nombre lo trae el navegador o una librería
 
 Si Vercel no publicó: abrir el deploy cancelado en Vercel (o el ❌ en GitHub) para ver el motivo, bajar la última versión de `main`, volver a hacer el cambio sobre esa y subirla de nuevo.
 
